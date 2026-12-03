@@ -1,0 +1,16 @@
+{
+  "name": "@arthur/opencode-plugin-inkling",
+  "version": "1.0.0",
+  "description": "TUI commands to load and unload a local Inkling 2 Mini model (llama.cpp) on and off the GPU.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    "./tui": "./tui.ts"
+  },
+  "files": [
+    "tui.ts"
+  ],
+  "dependencies": {
+    "@opencode/plugin": "^2.4.4"
+  }
+}

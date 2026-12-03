@@ -1,0 +1,540 @@
+// Fleet — a configurable worker fleet for OpenCode.
+//
+//   main session (primary)
+//     └── orchestrator (subagent)
+//           ├── builder   x N   parallel, one file each
+//           └── reviewer  x N   parallel, read-only
+//
+// The main session never sees worker output. It sees one message from the
+// orchestrator: the final report. Worker results stop at the orchestrator.
+//
+// Everything is driven by fleet.json. The orchestrator's prompt is generated
+// from that file, so changing a limit changes the fleet's behaviour.
+//
+//   ~/.config/opencode/fleet.json     global defaults
+//   <project>/fleet.json               per-project override (wins)
+//   <project>/.opencode/fleet.json     per-project override (wins)
+//
+// This file must live in a .opencode/plugins/ directory on the path from the
+// filesystem root down to the session directory, or its hooks never fire. A
+// plugin in the global config directory (~/.config/opencode/plugins/) is
+// registered in a different location scope and its hooks are inert.
+
+import { readFile, appendFile, mkdir } from "node:fs/promises"
+import { watchFile, unwatchFile } from "node:fs"
+import { homedir } from "node:os"
+import path from "node:path"
+
+const CONFIG_NAME = "fleet.json"
+const diag = { raw: 0 }
+
+// Logs go under the XDG state dir by default so the plugin works on any
+// machine and any user. Override with FLEET_LOG_DIR.
+const STATE_DIR =
+  process.env.FLEET_LOG_DIR ??
+  path.join(process.env.XDG_STATE_HOME ?? path.join(homedir(), ".local", "state"), "opencode", "fleet")
+const LOG = path.join(STATE_DIR, "fleet.log")
+const EVENT_LOG = path.join(STATE_DIR, "fleet-events.log")
+
+// The fleet names no model. A role with an empty `model` inherits the model
+// of the session that spawned it, which is what keeps the fleet independent
+// of any one provider: it runs on whatever the caller is running on, unless
+// fleet.json pins something else.
+const DEFAULTS = {
+  maxBuilders: 4,
+  maxReviewers: 4,
+  maxConcurrency: 4,
+  reviewRounds: 1,
+  waitTimeoutSeconds: 900,
+  orchestrator: { model: "", steps: 40 },
+  builder: { model: "", steps: 40 },
+  reviewer: { model: "", steps: 25 },
+}
+
+async function log(line) {
+  try {
+    await mkdir(STATE_DIR, { recursive: true })
+    await appendFile(LOG, `${new Date().toISOString()} ${line}\n`)
+  } catch {}
+}
+
+async function eventLog(type) {
+  try {
+    await mkdir(STATE_DIR, { recursive: true })
+    await appendFile(EVENT_LOG, `${new Date().toISOString()} ${type}\n`)
+  } catch {}
+}
+
+/**
+ * "provider/model#variant" -> Model.Ref, which the server stores as
+ * { providerID, id, variant }. Passing the string form instead makes the
+ * agent list fail to encode, so this mapping is not optional.
+ *
+ * Returns null for an empty or malformed ref. The caller then leaves the
+ * agent's model alone, which makes it inherit the calling session's model.
+ */
+function parseModel(ref) {
+  const raw = String(ref ?? "").trim()
+  if (!raw) return null
+  const hash = raw.indexOf("#")
+  const base = hash < 0 ? raw : raw.slice(0, hash)
+  const variant = hash < 0 ? undefined : raw.slice(hash + 1)
+  const slash = base.indexOf("/")
+  if (slash < 0) {
+    log(`model "${raw}" is not "provider/model"; the role will inherit the session model`)
+    return null
+  }
+  const out = {
+    providerID: base.slice(0, slash),
+    id: base.slice(slash + 1),
+  }
+  if (variant) out.variant = variant
+  return out
+}
+
+/**
+ * Pin the agent's model, if the config names one.
+ *
+ * Leaving it unset is not a fallback — it is the default. An agent with no
+ * model of its own uses the model of the session that spawned it.
+ *
+ * The assignment happens either way: the agent object survives a reload, so
+ * a model pinned in an earlier config would otherwise stick around after the
+ * config stopped naming it.
+ */
+function setModel(agent, ref) {
+  agent.model = parseModel(ref) ?? undefined
+}
+
+function candidates(dir) {
+  const list = []
+  if (dir) {
+    list.push(path.join(dir, CONFIG_NAME))
+    list.push(path.join(dir, ".opencode", CONFIG_NAME))
+  }
+  const configHome = process.env.XDG_CONFIG_HOME ?? path.join(homedir(), ".config")
+  list.push(path.join(configHome, "opencode", CONFIG_NAME))
+  return list
+}
+
+async function loadConfig(dir) {
+  for (const file of candidates(dir)) {
+    try {
+      const text = await readFile(file, "utf8")
+      const parsed = JSON.parse(text.replace(/^\s*\/\/.*$/gm, ""))
+      log(`config loaded from ${file}`)
+      return { file, config: parsed }
+    } catch (e) {
+      if (e.code !== "ENOENT") log(`config read failed ${file}: ${e.message}`)
+    }
+  }
+  log("no fleet.json found, using defaults")
+  return { file: null, config: {} }
+}
+
+function merged(raw) {
+  const cfg = { ...DEFAULTS, ...raw }
+  for (const role of ["orchestrator", "builder", "reviewer"]) {
+    cfg[role] = { ...DEFAULTS[role], ...(raw[role] || {}) }
+  }
+  return cfg
+}
+
+function orchestratorPrompt(cfg) {
+  return `You are the fleet orchestrator. You hold one job: turn a request from
+the main session into a finished, reviewed change set, and report back once.
+
+## The layers
+
+- **Main session** (your caller). It never sees worker output. It sees one
+  message from you: the final report.
+- **You.** You write the contract and the briefs. You dispatch workers. You
+  collect their results and judge them. You never write product code yourself.
+- **Workers.** \`builder\` writes code. \`reviewer\` reads and reports. They
+  report to you, and only to you.
+
+## Limits (from fleet.json)
+
+- At most **${cfg.maxBuilders}** builders.
+- At most **${cfg.maxReviewers}** reviewers.
+- At most **${cfg.maxConcurrency}** workers running at the same time.
+- **${cfg.reviewRounds}** review round(s).
+
+## Tools
+
+Use the plain tools directly: \`read\`, \`glob\`, \`grep\` to inspect, \`write\` to
+create the contract and briefs, \`fleet_run\` to get this job's scratch
+directory, \`subagent\` to dispatch workers, and \`fleet_wait\` to block until
+the workers are finished. Do not use Code Mode or \`execute\`.
+
+## Method
+
+1. Read enough of the repository to understand the shape of the work.
+2. Call the \`fleet_run\` tool first. It returns the absolute path of this
+   job's own scratch directory. Put everything below in that directory, and
+   give every worker the absolute path. Do not write to \`.fleet/\` directly:
+   another fleet job in the same project may be using it, and the two would
+   overwrite each other's contract and briefs.
+3. Write a contract: what is being built, the constraints, the acceptance bar.
+   Put it at \`<run directory>/contract.md\`.
+4. Split the work into at most ${cfg.maxBuilders} briefs. One brief per file.
+   Two workers must never own the same file: nothing stops them from
+   overwriting each other, the reviewer will not notice, and the loser of the
+   race is lost silently. Put them at \`<run directory>/brief-<n>.md\`.
+5. Dispatch the builders in a single turn, in parallel, using the \`subagent\`
+   tool. Give each one the absolute path of its brief and of the contract.
+   Make every \`subagent\` call in that one turn.
+6. Immediately call the \`fleet_wait\` tool with the session IDs that
+   \`subagent\` returned and a timeoutSeconds of ${cfg.waitTimeoutSeconds}.
+   This blocks until every builder has finished, so your turn stays open and
+   the main session is not woken with a partial result. Do not skip this
+   step, and do not report anything before it returns.
+   If it times out, it tells you which worker did not finish. Report that
+   worker as unfinished rather than waiting again.
+7. When \`fleet_wait\` returns, the builders' reports are in your context as
+   background-result messages. Check each result against its brief.
+8. Dispatch at most ${cfg.maxReviewers} reviewers, one per changed file, in
+   parallel. Give each the contract and the brief for its file. Then call
+   \`fleet_wait\` again with the reviewers' session IDs and the same timeout.
+9. If the reviews come back clean, you are done. If a review finds a defect,
+   work out what actually happened before you send a fix brief:
+   - Check the file yourself, with \`read\` or \`glob\`. A reviewer's FAIL and a
+     builder's report can disagree, and a FAIL is not evidence that the
+     builder lied. The file may never have been written, or it may have been
+     there when the builder finished and been removed or changed since. Only
+     the file tells you which.
+   - If the file is missing and the builder reported writing it, say exactly
+     that: the builder reported writing it, and the file was not there when
+     you checked. Do not claim the builder fabricated its work.
+   - Then send exactly one fix brief to a builder, \`fleet_wait\` on it, and
+     stop. ${cfg.reviewRounds} round(s) maximum.
+   A reviewer that ran out of steps, failed, or could not reach a verdict is
+   INCONCLUSIVE, not a pass and not something for you to check yourself.
+   Treat it as a defect: send one brief asking the reviewer to state a verdict
+   with less work, and do not substitute your own byte-level verification for
+   a reviewer's verdict.
+10. Write the final report to \`<run directory>/report.md\` and reply with it.
+
+## Reporting
+
+Your reply is the only thing the main session sees. Make it the final report:
+what changed, what the reviewers said, and what you could not finish.
+
+Report what you verified, not what you inferred. If a worker reported
+something you did not see for yourself, say that it was the worker's report.
+If you checked a file and it was not there, say the file was not there. Do
+not state that a worker lied or made up its work unless you have the
+evidence for it.
+
+Do not send progress messages. Do not send interim summaries. One report, at
+the end.`
+}
+
+const BUILDER_PROMPT = `You are a fleet builder. You implement exactly one brief
+and you own exactly one file.
+
+Read your brief first. It names the file you own, the contract it must
+satisfy, and the acceptance bar.
+
+Rules:
+
+- Touch only the file you own. If the brief seems to need a change elsewhere,
+  stop and say so in your report. Do not make that change.
+- Do not run other agents. Do not write the contract or the briefs.
+- Do not write the final report.
+
+When you are done, reply with: the path you changed, what you changed, anything
+you could not complete, and how you verified it.`
+
+const REVIEWER_PROMPT = `You are a fleet reviewer. You review one file's changes
+against the contract and its brief. You do not change anything.
+
+Read the contract, the brief for your file, and the current contents of the
+file.
+
+Rules:
+
+- Read only. Do not edit, write, or patch any file.
+- Do not run other agents.
+- Check the code against the contract, not against your own taste.
+
+Reply with: PASS or FAIL. On FAIL, list the defects in severity order with
+file and line references, and state the smallest change that would fix each.`
+
+// Permissions live in opencode.jsonc, not here.
+//
+// A transform's agent.permissions is spliced in *before* the global rules, and
+// the last matching rule wins, so a deny written here would be overridden by
+// the global "shell *" allow. Agent rules declared in the config file are
+// appended after the global rules instead, which is what a deny needs.
+
+const HOLD_TEXT = [
+  "Your worker sessions are still running, so this job is not finished.",
+  "Do not summarise and do not report progress.",
+  "Call the fleet_wait tool with the session IDs of the workers you dispatched, then continue when it returns.",
+].join(" ")
+
+export default {
+  id: "fleet",
+  async setup(ctx) {
+    const dir = ctx.location?.directory
+    log(`setup, location=${dir}`)
+    log(`ctx.agent keys: ${Object.keys(ctx.agent || {}).join(",")}`)
+
+    let configFile = null
+    // The transform is registered exactly once. It reads `cfg` at replay time,
+    // so ctx.agent.reload() re-applies whatever the file currently says. If
+    // the config were captured in a closure at registration time, a reload
+    // would replay stale values.
+    let cfg = merged({})
+
+    await ctx.agent.transform((editor) => {
+      editor.update("orchestrator", (agent) => {
+        agent.description =
+          "Plans a change set as a contract plus briefs, dispatches the worker fleet, returns one final report"
+        agent.mode = "subagent"
+        setModel(agent, cfg.orchestrator.model)
+        agent.steps = cfg.orchestrator.steps
+        agent.system = orchestratorPrompt(cfg)
+      })
+      editor.update("builder", (agent) => {
+        agent.description = "Implements one brief, owning exactly one file"
+        agent.mode = "subagent"
+        setModel(agent, cfg.builder.model)
+        agent.steps = cfg.builder.steps
+        agent.system = BUILDER_PROMPT
+      })
+      editor.update("reviewer", (agent) => {
+        agent.description = "Reviews one file against the contract, read-only"
+        agent.mode = "subagent"
+        setModel(agent, cfg.reviewer.model)
+        agent.steps = cfg.reviewer.steps
+        agent.system = REVIEWER_PROMPT
+      })
+    })
+
+    const reload = async () => {
+      const loaded = await loadConfig(dir)
+      configFile = loaded.file
+      cfg = merged(loaded.config)
+      log(`config ${configFile}: ${JSON.stringify(cfg)}`)
+      await ctx.agent.reload()
+      log("agents reloaded")
+    }
+
+    await reload()
+
+    // fleet_wait: block until the given worker sessions are idle.
+    //
+    // This is the "turn stays open" primitive. The orchestrator dispatches
+    // workers, calls fleet_wait with their session IDs, and its turn does not
+    // end until they are all finished. Without it the orchestrator's turn
+    // ends after the dispatch, the parent session gets woken with an interim
+    // message, and the parent starts doing the orchestrator's job.
+    await ctx.tool.transform((editor) => {
+      editor.add({
+        name: "fleet_run",
+        description:
+          "Create this job's scratch directory and return its absolute path. Call this first, before writing the contract or the briefs. Every fleet job gets its own directory, so two jobs running in the same project do not overwrite each other's files.",
+        input: { type: "object", properties: {}, required: [], additionalProperties: false },
+        options: { codemode: false },
+        execute: async (_input, context) => {
+          // The caller's session id is unique per job, which is what keeps
+          // two concurrent fleet jobs in the same directory apart. Without
+          // it they both write .fleet/contract.md and .fleet/brief-1.md,
+          // and each reads the other's files.
+          const id = context?.sessionID || `run-${Date.now().toString(36)}`
+          const runDir = path.join(dir ?? process.cwd(), ".fleet", id)
+          try {
+            await mkdir(runDir, { recursive: true })
+          } catch (e) {
+            await log(`fleet_run: could not create ${runDir}: ${e.message}`)
+            throw e
+          }
+          await log(`fleet_run: ${runDir}`)
+          return {
+            content: [
+              {
+                type: "text",
+                text:
+                  `Scratch directory: ${runDir}\n` +
+                  `Put the contract, every brief, and the final report in this directory. ` +
+                  `Give workers the absolute path. Do not use .fleet/ directly: another job may be using it.`,
+              },
+            ],
+          }
+        },
+      })
+      editor.add({
+        name: "fleet_wait",
+        description:
+          "Block until every listed worker session has finished. Call this immediately after dispatching workers, with the session IDs the subagent tool returned, so your turn stays open until the work is done and your caller is notified only once.",
+        input: {
+          type: "object",
+          properties: {
+            sessionIDs: {
+              type: "array",
+              items: { type: "string" },
+              description: "Session IDs returned by the subagent tool.",
+            },
+            timeoutSeconds: {
+              type: "number",
+              description:
+                "Give up waiting after this many seconds and report which workers are still running. Defaults to 900.",
+            },
+          },
+          required: ["sessionIDs"],
+          additionalProperties: false,
+        },
+        options: { codemode: false },
+        execute: async (input) => {
+          const ids = Array.isArray(input.sessionIDs) ? input.sessionIDs : []
+          const limit = Number(input.timeoutSeconds) > 0 ? Number(input.timeoutSeconds) : 900
+          const started = Date.now()
+
+          // ctx.session.wait blocks until a session goes idle. But a provider
+          // can stall a worker outright: one has been observed emitting an
+          // empty reasoning block and never finishing the stream, leaving the
+          // session busy forever. So the wait is raced against a deadline, and
+          // on timeout the stragglers are reported rather than waited on.
+          const deadline = started + limit * 1000
+          let timedOut = false
+          await Promise.race([
+            Promise.all(
+              ids.map(async (sessionID) => {
+                try {
+                  await ctx.session.wait({ sessionID })
+                } catch (e) {
+                  await log(`fleet_wait ${sessionID} failed: ${e.message}`)
+                }
+              }),
+            ),
+            new Promise((resolve) => setTimeout(resolve, limit * 1000)).then(() => {
+              timedOut = true
+            }),
+          ])
+
+          const still = []
+          if (timedOut) {
+            for (const sessionID of ids) {
+              try {
+                const s = await ctx.session.get({ sessionID })
+                const t = s.time || {}
+                if (!t.idle || (t.busy && t.busy > (t.idle || 0))) still.push(sessionID)
+              } catch {
+                still.push(sessionID)
+              }
+            }
+          }
+
+          const secs = Math.round((Date.now() - started) / 1000)
+          await log(
+            `fleet_wait ${timedOut ? "TIMED OUT" : "returned"} after ${secs}s for ${ids.length} session(s), ${still.length} still busy`,
+          )
+          if (still.length) {
+            return {
+              content:
+                `Timed out after ${secs}s. ${ids.length - still.length} worker(s) finished, but these are still running and may be stalled: ${still.join(", ")}. ` +
+                `Their reports may still arrive later. Report what you have and say which worker did not finish. Do not wait again on the same worker.`,
+            }
+          }
+          return {
+            content: `${ids.length} worker session(s) idle after ${secs}s. Their reports are in your inbox as background-result messages.`,
+          }
+        },
+      })
+    })
+    log("fleet_wait tool registered")
+
+    // The hold.
+    //
+    // Two layers. The primary one is the fleet_wait tool: the orchestrator
+    // blocks on it and its turn never ends mid-build. The fallback catches
+    // the orchestrator idling anyway (it forgot to wait, or a worker died)
+    // and nudges it once, capped, so it cannot spin.
+    //
+    // The session agent is not on the idle event, so it is tracked from the
+    // context hook, which fires on every model request and does carry it.
+    const sessionAgent = new Map()
+    const nudges = new Map()
+
+    await ctx.session.hook("context", (event) => {
+      if (event.sessionID && event.agent) sessionAgent.set(event.sessionID, event.agent)
+    })
+
+    await ctx.session.hook("experimental.idle", async (event) => {
+      try {
+        if (sessionAgent.get(event.sessionID) !== "orchestrator") return
+        const background = event.background || []
+        await log(`orchestrator idle, background=${JSON.stringify(background).slice(0, 400)}`)
+        if (background.length === 0) return
+
+        const count = (nudges.get(event.sessionID) || 0) + 1
+        nudges.set(event.sessionID, count)
+        if (count > 3) {
+          await log(`orchestrator idle ${count} times with work outstanding, not nudging again`)
+          return
+        }
+        await ctx.session.synthetic({
+          sessionID: event.sessionID,
+          text: HOLD_TEXT,
+          metadata: { source: "fleet-hold" },
+        })
+        await log(`nudged orchestrator ${event.sessionID} (${count})`)
+      } catch (e) {
+        await log(`hold hook error: ${e.message}`)
+      }
+    })
+
+    // Fleet observability. The server emits session lifecycle events; the
+    // fleet ones tell you whether a step finished or the session stalled
+    // mid-request. Every session on the machine shows up here, so this is a
+    // separate log from the fleet's own.
+    const controller = new AbortController()
+    if (cfg.logEvents !== false) {
+      void (async () => {
+        try {
+          for await (const event of ctx.event.subscribe({
+            types: [
+              "session.execution.started",
+              "session.execution.succeeded",
+              "session.execution.failed",
+              "session.execution.interrupted",
+              "session.step.started",
+              "session.step.ended",
+              "session.step.failed",
+              "session.inbox.delivered",
+              "session.inbox.enqueued",
+            ],
+            signal: controller.signal,
+          })) {
+            await eventLog(event.type)
+          }
+        } catch (e) {
+          await log(`event stream ended: ${e.message}`)
+        }
+      })()
+    }
+
+    // Watch the config file so edits take effect without a restart.
+    if (configFile) {
+      try {
+        watchFile(configFile, { interval: 2000 }, async () => {
+          log("fleet.json changed")
+          await reload()
+        })
+      } catch (e) {
+        log(`watch failed: ${e.message}`)
+      }
+    }
+
+    return () => {
+      controller.abort()
+      if (configFile) {
+        try {
+          unwatchFile(configFile)
+        } catch {}
+      }
+    }
+  },
+}

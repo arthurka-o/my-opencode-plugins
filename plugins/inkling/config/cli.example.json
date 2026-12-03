@@ -1,0 +1,22 @@
+{
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "keybinds": {
+    "session.rename": "none"
+  },
+  "plugins": [
+    {
+      "package": "~/.config/opencode/plugins/inkling"
+    }
+  ],
+  "session": {
+    "image_preview": true
+  },
+  "diffs": {
+    "single": true
+  },
+  "attention": {
+    "notifications": true,
+    "sound": false
+  },
+  "animations": true
+}

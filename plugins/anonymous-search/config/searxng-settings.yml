@@ -1,0 +1,51 @@
+# SearXNG settings for the private local instance.
+#
+# Purpose: keep web search queries on this machine. OpenCode's built-in
+# providers (Exa, Tavily, Firecrawl, Parallel) ship the query to a third-party
+# API. Exa's privacy policy states that "Query Data is used to improve our
+# products and technology, including by training and fine-tuning models that
+# power our Services", so the query text ends up retained by someone else.
+#
+# With this instance the query goes to SearXNG and to the search engines only.
+# SearXNG keeps no query log: server.log and server.log_query are both off
+# below, and the limiter is off because this instance has exactly one client.
+#
+# Generated for this machine; the secret key is unique to this instance.
+
+use_default_settings: true
+
+general:
+  instance_name: "private search"
+  debug: false
+  # Required by the wikipedia, wikidata and openstreetmap engines; without it
+  # those engines refuse to register.
+  contact_url: "http://127.0.0.1:8080/"
+
+server:
+  # Replace this placeholder with a fresh 64-character hex string before starting
+  # the container. It is per-instance: generate one, do not copy it from anywhere.
+  #   openssl rand -hex 32
+  secret_key: "<GENERATE-A-RANDOM-HEX-STRING>"
+  bind_address: "0.0.0.0"
+  port: 8080
+  # No request log and no query log on disk.
+  log: false
+  log_query: false
+  # Only this machine reaches the instance, so there is nothing to rate limit.
+  limiter: false
+  # Proxied images would leak the reader's IP to the image host.
+  image_proxy: false
+
+search:
+  # json is what the OpenCode plugin reads; html keeps the instance usable in a browser.
+  formats:
+    - html
+    - json
+  safe_search: 0
+  autocomplete: ""
+
+outgoing:
+  request_timeout: 10.0
+  max_request_timeout: 20.0
+  pool_connections: 100
+  pool_maxsize: 20

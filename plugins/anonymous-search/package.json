@@ -1,0 +1,16 @@
+{
+  "name": "@arthur/opencode-plugin-anonymous-search",
+  "version": "1.0.0",
+  "description": "A local websearch provider backed by a self-hosted SearXNG instance, so search queries never reach a third-party API.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js"
+  ],
+  "dependencies": {
+    "@opencode/plugin": "^2.4.4"
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  "experimental": {
+    "subagent_depth": 2
+  },
+
+  "$comment": "A fragment of the global OpenCode config, not a config of its own. The installer merges these two keys into every global config file. MCP tool denies are not listed here: they depend on which MCP servers the machine has, so the installer generates them at install time.",
+
+  "agents": {
+    "build": {
+      "permissions": [
+        { "action": "subagent", "resource": "builder", "effect": "deny" },
+        { "action": "subagent", "resource": "reviewer", "effect": "deny" }
+      ]
+    },
+    "orchestrator": {
+      "permissions": [
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "builder", "effect": "allow" },
+        { "action": "subagent", "resource": "reviewer", "effect": "allow" },
+        { "action": "execute", "resource": "*", "effect": "deny" },
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "edit", "resource": ".fleet/**", "effect": "allow" },
+        { "action": "edit", "resource": "**/.fleet/**", "effect": "allow" },
+        { "action": "shell", "resource": "*", "effect": "deny" },
+        { "action": "question", "resource": "*", "effect": "deny" }
+      ]
+    },
+    "builder": {
+      "permissions": [
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "execute", "resource": "*", "effect": "deny" },
+        { "action": "question", "resource": "*", "effect": "deny" },
+        { "action": "edit", "resource": "*", "effect": "allow" }
+      ]
+    },
+    "reviewer": {
+      "permissions": [
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "execute", "resource": "*", "effect": "deny" },
+        { "action": "question", "resource": "*", "effect": "deny" },
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "deny" }
+      ]
+    }
+  }
+}

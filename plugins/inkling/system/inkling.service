@@ -1,0 +1,116 @@
+[Unit]
+Description=Inkling 2 Mini (local, AMD Radeon via llama.cpp Vulkan)
+# The old llama-swap setup (which this unit replaced) lived in
+# ~/.config/llama-swap/config.yaml. That file is gone; the config that
+# matters now is this unit plus the provider block in
+# ~/.config/opencode/opencode.json.
+Documentation=file://%h/.config/systemd/user/inkling.service
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+# Pin Vulkan to the discrete Radeon card (device 0) so the iGPU is not picked.
+Environment=VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json
+# llama.cpp b12827 (2026-11-28). Brings the Inkling 2 Mini work: compact-bias
+# flash attention (ggml-org#32740 + the Vulkan half, #32898), the indexed-bias
+# graph (#33053), fewer mix()/control() ops (#32948), and DFlash2 support
+# (#33073). The old b12649 build is kept at
+# ~/.local/opt/llama-unsloth-vulkan for rollback.
+#
+# Model: nokeepai's Unbound abliteration, 2-bit IQ2_M. Chosen for prose and
+# web-search work over the AtomicChat edit - it writes cleaner creative prose
+# and does not leak training-data artifacts ("## [Title](url)", "Problem
+# Analysis", "Characters / Eyes: amber") into the answer the way the AtomicChat
+# edit does. Measured at 128K context: 43-56 tok/s generate, 12.2 GB VRAM.
+#
+# DFlash2 replaces DSpark as the speculative drafter: it accepts ~49% of
+# drafts against DSpark's ~37% on the same target, and it is the drafter
+# upstream llama.cpp actually supports for Inkling 2 Mini. n_max=2 measured
+# fastest here (n_max 3+ slows down as rejected drafts cost more than they
+# save).
+#
+# Context layout: --ctx-size is the size of the SHARED KV pool, and
+# --kv-unified-per-slot sets how much of it a single slot may use. With
+# --parallel 4 and no --kv-unified-per-slot, llama.cpp split 131072 across the
+# four slots (32768 each), so a long session overflowed its slot and the
+# server answered "request (55257 tokens) exceeds the available context size
+# (32768 tokens)". OpenCode then compacted, even though it had been told the
+# model has a 131072 context (see providers.inkling in opencode.json).
+#
+# The fix keeps the pool at 131072 tokens - same VRAM as before - but lets a
+# single slot use all of it.
+#
+# --parallel is 1, not 2. With two slots and a shared 131072-token pool, each
+# slot is allowed to claim the whole pool, so two large sessions together
+# overcommit it. That did not produce a clean error: llama.cpp ran out of KV
+# space ("failed to find free space in the KV cache"), retried with smaller
+# batches, and aborted the whole process. The unit then sat in "failed" state
+# with the endpoint dead, which looks exactly like "the model does not work".
+# One slot cannot overcommit a pool it owns, so the full 128K stays available
+# to a single session. A request arriving while a generation is running
+# queues instead of running concurrently - slower, but it cannot crash the
+# server.
+#
+# --cache-type-k-draft/--cache-type-v-draft quantise the DFlash2 drafter's KV
+# cache. It defaults to f16 and was costing ~380 MiB for no measurable
+# speculative-decoding benefit.
+# The four paths below are specific to this machine. On another machine, edit
+# them to point at your own llama-server build and model weights:
+#   llama-server   the llama.cpp Vulkan build
+#   --model        the Inkling 2 Mini weights
+#   --model-draft  the DFlash2 drafter weights
+#
+# The model weights are not in this repository. Install them separately, or
+# skip this unit entirely: the inkling plugin is optional.
+ExecStart=__LLAMA_SERVER__ \
+  --model __MODEL__ \
+  --model-draft __MODEL_DRAFT__ \
+  --spec-type draft-dflash2 \
+  --spec-draft-n-max 2 \
+  --n-gpu-layers-draft 99 \
+  --device Vulkan0 \
+  --alias inkling-2-mini \
+  --n-gpu-layers 99 \
+  --ctx-size 131072 \
+  --ubatch-size 64 \
+  --batch-size 2048 \
+  --flash-attn on \
+  --cache-type-k q8_0 \
+  --cache-type-v q4_0 \
+  --cache-type-k-draft q8_0 \
+  --cache-type-v-draft q4_0 \
+  --jinja \
+  --host 127.0.0.1 \
+  --port 18089 \
+  --parallel 1 \
+  --kv-unified \
+  --kv-unified-per-slot 131072 \
+  --no-webui \
+  --fit off \
+  --cache-ram 0 \
+  --temp 1.0 --top-p 1.0 --top-k 0 --min-p 0.0 \
+  --sleep-idle-seconds 900
+Restart=on-failure
+RestartSec=10
+# This machine sets DefaultTimeoutStopSec=15s in
+# /etc/systemd/user.conf.d/timeout.conf. That is not enough: llama-server
+# needs to release a 12 GB VRAM allocation and tear down the KV cache, and it
+# did not finish inside 15s. systemd then SIGKILLed it, which left the unit in
+# "failed" state with a 2.6 GB coredump on disk and the endpoint dead - which
+# reads exactly like "the model does not work". 5 minutes is plenty for a
+# clean shutdown; measured, it now takes under a second.
+TimeoutStopSec=300
+# Same story for the start timeout. The model is ~12 GB of GGUF, so a start
+# with a cold page cache has to read all of it from disk; the default 45s is
+# not guaranteed to cover that. Too short means systemd kills the load
+# half-way and the unit ends up "failed" with no model. Measured warm, a
+# start takes ~5s; give it room for the cold case.
+TimeoutStartSec=600
+# SIGTERM is what llama-server traps for a clean exit; make sure systemd
+# sends that and not SIGKILL.
+KillSignal=SIGTERM
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

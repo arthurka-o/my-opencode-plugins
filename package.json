@@ -1,0 +1,14 @@
+{
+  "name": "opencode-plugins",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Personal OpenCode plugins, packaged so one agent can install them on a fresh machine.",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": [
+    "plugins/*"
+  ],
+  "dependencies": {
+    "@opencode/plugin": "^2.4.4"
+  }
+}

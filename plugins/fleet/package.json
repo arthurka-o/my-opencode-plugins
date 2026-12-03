@@ -1,0 +1,16 @@
+{
+  "name": "@arthur/opencode-plugin-fleet",
+  "version": "1.0.0",
+  "description": "A configurable worker fleet for OpenCode: one orchestrator dispatches parallel builders and reviewers, and the main session sees only the final report.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js"
+  ],
+  "dependencies": {
+    "@opencode/plugin": "^2.4.4"
+  }
+}

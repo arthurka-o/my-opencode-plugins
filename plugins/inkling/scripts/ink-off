@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Unload the Inkling 2 Mini model and give the VRAM back to the desktop.
+#
+# Stopping the unit is what actually frees the GPU: llama-server keeps the
+# weights mapped for the lifetime of the process, so the only way to release
+# ~12 GB of VRAM is to let the process exit.
+#
+# This is the counterpart to ink-on. Between the two, the model is loaded
+# exactly when it is wanted and out of the way when it is not.
+
+set -uo pipefail
+
+UNIT="inkling.service"
+
+log() { printf '%s\n' "$*" >&2; }
+
+if ! systemctl --user is-active --quiet "$UNIT"; then
+  log "Inkling is already stopped."
+  printf 'status=already-stopped\n'
+  exit 0
+fi
+
+log "Stopping $UNIT ..."
+if ! systemctl --user stop "$UNIT"; then
+  log "Failed to stop $UNIT."
+  printf 'status=failed\n'
+  exit 1
+fi
+
+# The process has to release the VRAM before the card is really free, so wait
+# for systemd to report it gone rather than assuming the stop was instant.
+while systemctl --user is-active --quiet "$UNIT"; do
+  sleep 0.2
+done
+
+used=$(amd-smi metric --json 2>/dev/null \
+  | jq -r '.gpu_data[0].mem_usage.used_vram.value // empty' 2>/dev/null)
+total=$(amd-smi metric --json 2>/dev/null \
+  | jq -r '.gpu_data[0].mem_usage.total_vram.value // empty' 2>/dev/null)
+
+log "Inkling is stopped."
+if [ -n "$used" ] && [ -n "$total" ]; then
+  log "VRAM: ${used} / ${total} MB used."
+fi
+
+printf 'status=stopped\n'
+if [ -n "$used" ] && [ -n "$total" ]; then
+  printf 'vram_used=%s\nvram_total=%s\n' "$used" "$total"
+fi

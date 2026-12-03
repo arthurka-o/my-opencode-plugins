@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+package-lock.json
+bun.lock
+bun.lockb
+pnpm-lock.yaml
+
+# Local state
+*.log
+.fleet/
+.DS_Store
+
+# Real local configuration is never committed. The tracked files beside them
+# are examples with placeholders in them.
+#
+# These paths are anchored: without the leading directory they would also
+# match the tracked example next to them, or miss the real file.
+plugins/fleet/config/fleet.json
+plugins/anonymous-search/config/searxng-settings.local.yml
+
+# Secrets
+*.env
+*.env.*

@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Load the Inkling 2 Mini model onto the GPU.
+#
+# Wraps the systemd user unit that runs llama-server. "On" means the model
+# weights are resident in VRAM and the OpenAI-compatible endpoint on
+# 127.0.0.1:18089 answers requests.
+#
+# Starting is not instant: llama-server has to mmap ~12 GB of weights and
+# build the KV cache before it listens. This waits for /health to go green
+# and prints how long it took, so the caller can tell the difference between
+# "still loading" and "broken".
+
+set -uo pipefail
+
+UNIT="inkling.service"
+ENDPOINT="http://127.0.0.1:18089"
+TIMEOUT="${INK_TIMEOUT:-180}"
+
+log() { printf '%s\n' "$*" >&2; }
+
+vram_used_mb() {
+  # amd-smi reports the discrete card as GPU 0. Fall back to empty if the
+  # tool is missing or the JSON shape changes; the caller treats that as
+  # "unknown" rather than as a failure.
+  amd-smi metric --json 2>/dev/null \
+    | jq -r '.gpu_data[0].mem_usage.used_vram.value // empty' 2>/dev/null
+}
+
+vram_total_mb() {
+  amd-smi metric --json 2>/dev/null \
+    | jq -r '.gpu_data[0].mem_usage.total_vram.value // empty' 2>/dev/null
+}
+
+if systemctl --user is-active --quiet "$UNIT"; then
+  log "Inkling is already running."
+  printf 'status=already-running\n'
+  exit 0
+fi
+
+log "Starting $UNIT ..."
+if ! systemctl --user start "$UNIT"; then
+  log "Failed to start $UNIT."
+  journalctl --user -u "$UNIT" -n 20 --no-pager >&2 2>/dev/null || true
+  printf 'status=failed\n'
+  exit 1
+fi
+
+start=$(date +%s)
+while true; do
+  if curl -fsS --max-time 3 "$ENDPOINT/health" >/dev/null 2>&1; then
+    break
+  fi
+  if ! systemctl --user is-active --quiet "$UNIT"; then
+    log "$UNIT exited while loading the model."
+    journalctl --user -u "$UNIT" -n 20 --no-pager >&2 2>/dev/null || true
+    printf 'status=failed\n'
+    exit 1
+  fi
+  now=$(date +%s)
+  if [ $((now - start)) -ge "$TIMEOUT" ]; then
+    log "Timed out after ${TIMEOUT}s waiting for $ENDPOINT/health."
+    printf 'status=timeout\n'
+    exit 1
+  fi
+  sleep 1
+done
+
+elapsed=$(( $(date +%s) - start ))
+used=$(vram_used_mb)
+total=$(vram_total_mb)
+
+log "Inkling is up (${elapsed}s)."
+if [ -n "$used" ] && [ -n "$total" ]; then
+  log "VRAM: ${used} / ${total} MB used."
+fi
+log "Endpoint: $ENDPOINT/v1  model: inkling-2-mini"
+
+printf 'status=ready\nelapsed=%s\n' "$elapsed"
+if [ -n "$used" ] && [ -n "$total" ]; then
+  printf 'vram_used=%s\nvram_total=%s\n' "$used" "$total"
+fi

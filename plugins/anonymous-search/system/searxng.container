@@ -1,0 +1,43 @@
+[Unit]
+Description=SearXNG (private local metasearch for OpenCode websearch)
+Documentation=https://docs.searxng.org/
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=docker.io/searxng/searxng:latest
+ContainerName=searxng
+
+# Published on the loopback interface only: the instance is reachable from
+# this machine and nowhere else.
+PublishPort=127.0.0.1:8080:8080
+
+# Settings and data live on the host so they survive image updates.
+Volume=%h/.config/containers/searxng/config:/etc/searxng:Z
+Volume=%h/.local/share/containers/searxng/data:/var/cache/searxng:Z
+
+Environment=SEARXNG_SETTINGS_PATH=/etc/searxng/settings.yml
+# Keep the mounted directories owned by this user instead of letting the
+# entrypoint chown them to the container's uid 977.
+Environment=FORCE_OWNERSHIP=false
+
+# The instance is a single local client; it needs no privileges of its own.
+NoNewPrivileges=true
+ReadOnly=true
+Tmpfs=/tmp:rw,size=64m
+Tmpfs=/run:rw,size=16m
+
+AutoUpdate=disabled
+
+HealthCmd=/bin/sh -c 'wget -q -O- http://127.0.0.1:8080/healthz >/dev/null'
+HealthInterval=30s
+HealthStartPeriod=20s
+HealthRetries=3
+
+[Service]
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=120
+
+[Install]
+WantedBy=default.target
