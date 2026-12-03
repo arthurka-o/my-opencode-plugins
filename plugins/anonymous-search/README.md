@@ -38,14 +38,24 @@ What it installs:
 | Path | What |
 |---|---|
 | `~/.config/opencode/plugins/anonymous-search` | symlink to this folder |
-| `~/.config/opencode/opencode.jsonc` | the provider disable list, merged in |
 | `~/.config/containers/systemd/searxng.container` | the quadlet unit |
 | `~/.config/containers/searxng/config/settings.yml` | written once, with a generated `secret_key` |
 
-The disable list is not optional — see "The privacy guarantee needs two
-halves" below.
+It also backs up your global config. It does not edit it, it does not start
+the container, and it does not disable any search provider — that last one is
+a privacy trade, so
+[`skills/anonymous-search-install/SKILL.md`](skills/anonymous-search-install/SKILL.md)
+explains it and asks. It refuses to run unless the requirements above are met.
 
-Remove it with `./install.sh --uninstall`.
+## Removing it
+
+There is no uninstall script, and nothing is recorded at install time. If you
+are an agent asked to remove this plugin: read `install.sh` and
+`skills/anonymous-search-install/SKILL.md` to see what an install changes,
+check what else depends on the `searxng` provider or on `SEARXNG_URL`, then
+undo it step by step and show the user each step. Removing the disable list
+re-enables third-party search, which can reverse a decision made on purpose —
+ask before doing it.
 
 ## Why it exists
 
@@ -75,9 +85,9 @@ No dependencies beyond what OpenCode provides at runtime.
 
 ## The privacy guarantee needs two halves
 
-The plugin registering a provider is not enough. The five built-in providers
-have to stay disabled, or OpenCode falls back to one of them and sends the
-query to a third party:
+The plugin registering a provider is one half. The other is that the five
+built-in providers have to stay disabled, or a query aimed at one of them
+still reaches a third party:
 
 ```jsonc
 "plugins": [
@@ -89,6 +99,14 @@ query to a third party:
 ]
 ```
 
+**The installer does not write this.** It costs you every other search
+provider on the machine, so the install skill explains the trade and asks. Two
+things worth knowing before you answer: the plugin already calls
+`editor.default.set("searxng")`, so SearXNG is the default either way and the
+list only closes off queries aimed *explicitly* at a third party; and the
+trade is not total, because the upstream engines still see this machine's IP
+and the query text. What changes is that no API provider retains it.
+
 Verify it took effect:
 
 ```sh
@@ -98,12 +116,14 @@ opencode api post /api/websearch --data '{"query":"test","providerID":"exa"}'
 
 That check matters: with the plugin present but the built-ins still enabled,
 the third-party providers stay in the provider list and a query aimed at them
-still succeeds.
+still succeeds. Prove the SearXNG provider answers *before* disabling
+anything — the order is what stops a machine ending up with no search at all.
 
 ## Running SearXNG
 
 The installer writes the container unit and a settings file with a generated
-`secret_key`, and reloads systemd. It does not start the container:
+`secret_key`, and reloads systemd. It does not start the container — that has
+side effects, so it belongs to the install skill:
 
 ```sh
 systemctl --user start searxng
