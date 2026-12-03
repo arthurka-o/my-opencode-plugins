@@ -52,7 +52,11 @@ What it installs:
 |---|---|
 | `~/.config/opencode/plugins/fleet` | symlink to this folder |
 | `~/.config/opencode/fleet.json` | sizing, models, timeouts |
-| `~/.config/opencode/opencode.jsonc` | the permission matrix, merged in |
+
+It also backs up your global config. It does not edit it: the permission
+matrix merge, the rules added to `build` and `subagent_depth` are decisions,
+so [`skills/fleet-install/SKILL.md`](skills/fleet-install/SKILL.md) makes them
+with you. It refuses to run on OpenCode older than 2.4.4.
 
 The permission matrix is **not optional**. It is what keeps a builder inside
 its brief, and without it the fleet runs with no restrictions at all.
@@ -62,7 +66,14 @@ model each role should run on. Ask the machine's owner, then write the
 answer into `~/.config/opencode/fleet.json`. Do not guess — the fleet works
 on any model the machine can reach.
 
-Remove it with `./install.sh --uninstall`.
+## Removing it
+
+There is no uninstall script, and nothing is recorded at install time. If you
+are an agent asked to remove this plugin: read `install.sh` and
+`skills/fleet-install/SKILL.md` to see what an install changes, check whether
+anything else on the machine depends on those things, then undo it step by
+step and show the user each step. Do not remove anything you cannot trace back
+to this plugin.
 
 ## How it stays one report
 
@@ -337,11 +348,11 @@ It holds exactly two keys:
 "agents": { "build": …, "orchestrator": …, "builder": …, "reviewer": … }
 ```
 
-The installer takes those two keys and merges them into every global config
-file that exists (`~/.config/opencode/opencode.jsonc`, and `opencode.json`
-if it is there too). It never writes the file wholesale — unless the machine
-has no global config at all, in which case the fragment becomes it. Writing to
-both matters: on a machine that has both files, both are in force at once.
+The install skill merges those two keys into every global config file that
+exists (`~/.config/opencode/opencode.jsonc`, and `opencode.json` if it is
+there too). It does not rewrite the file with a JSON dump — that deletes
+comments and reformats everything. Writing to both matters: on a machine that
+has both files, both are in force at once.
 
 The merge does not replace anything of yours:
 
@@ -353,14 +364,13 @@ The merge does not replace anything of yours:
   machine set it to something else, that value is kept and the installer
   says so.
 
-`--uninstall` takes back exactly what was added: the three fleet agents
-go, the two rules it added to `build` come off, and `subagent_depth` goes
-only if it still holds `2`.
+Note that the three names the matrix owns — `orchestrator`, `builder` and
+`reviewer` — are assigned outright, so if the machine already has an agent
+under one of them it gets replaced. The skill checks for that and asks.
 
 The file lives in the plugin folder so that this plugin is self-contained:
 copy `plugins/fleet/` somewhere and it still installs, with the matrix
-included. OpenCode never reads it directly — it is not a discovery location,
-and the installer is the only thing that touches it.
+included. OpenCode never reads it directly — it is not a discovery location.
 
 ## Logs
 
