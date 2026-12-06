@@ -15,10 +15,10 @@
 //   <project>/fleet.json               per-project override (wins)
 //   <project>/.opencode/fleet.json     per-project override (wins)
 //
-// This file must live in a .opencode/plugins/ directory on the path from the
-// filesystem root down to the session directory, or its hooks never fire. A
-// plugin in the global config directory (~/.config/opencode/plugins/) is
-// registered in a different location scope and its hooks are inert.
+// The plugin is loaded per location, and its hooks serve the sessions in that
+// location. The installer links it into ~/.config/opencode/plugins/, and it
+// works from there: the log shows a setup line for every location it serves,
+// and the agents and the tools it registers are live there.
 
 import { readFile, appendFile, mkdir } from "node:fs/promises"
 import { watchFile, unwatchFile } from "node:fs"
