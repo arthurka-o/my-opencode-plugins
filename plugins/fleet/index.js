@@ -421,6 +421,18 @@ export default {
         input: { type: "object", properties: {}, required: [], additionalProperties: false },
         options: { codemode: false },
         execute: async (_input, context) => {
+          // The fleet tools are the orchestrator's. The context hook already
+          // hides them from every other agent, but a session can hold a tool
+          // snapshot from before that, so the call is checked too. The rule
+          // lives in the machine's config: { "action": "fleet_run", ... }.
+          await ctx.permission.assert({
+            sessionID: context.sessionID,
+            agent: context.agent,
+            source: { type: "tool", messageID: context.messageID, id: context.id },
+            action: "fleet_run",
+            resources: ["*"],
+          })
+
           // The caller's session id is unique per job, which is what keeps
           // two concurrent fleet jobs in the same directory apart. Without
           // it they both write .fleet/contract.md and .fleet/brief-1.md,
@@ -630,11 +642,69 @@ export default {
 
     await ctx.session.hook("context", async (event) => {
       if (event.sessionID && event.agent) sessionAgent.set(event.sessionID, event.agent)
+
+      if (!loggedTools.has(event.sessionID)) {
+        loggedTools.add(event.sessionID)
+        log(`tools for ${event.agent} in ${event.sessionID}: ${Object.keys(event.tools || {}).join(",")}`)
+      }
+
+      // The fleet tools belong to the orchestrator and to nobody else.
+      //
+      // They are registered globally, so without this every agent on the
+      // machine sees them. The main session then reaches for fleet_wait as a
+      // generic "wait for my subagents" tool, and takes the orchestrator's
+      // job: it waits on workers it dispatched itself, or writes a contract
+      // and briefs the orchestrator should have written. Cutting the tools
+      // out of the request is what makes the orchestrator the only possible
+      // author of the job.
+      if (event.agent !== ORCHESTRATOR) {
+        const hidden = []
+        for (const name of FLEET_TOOLS) {
+          if (event.tools?.[name]) {
+            delete event.tools[name]
+            hidden.push(name)
+          }
+        }
+        if (hidden.length) log(`hid ${hidden.join(",")} from ${event.agent} in ${event.sessionID}`)
+      }
+
+      // The worker budget, enforced.
+      //
+      // When the job has spent its workers, the orchestrator loses the
+      // subagent tool: it cannot dispatch another wave, so it has to write
+      // the report with what it has. The main session keeps its subagent
+      // tool — it is the one that calls the orchestrator, and only the
+      // orchestrator's own session is in the capped set.
+      //
+      // The count comes from the session tree, so it survives the plugin
+      // reloading. The in-memory set is only a fast path for a job already
+      // known to be over budget.
+      if (event.agent === ORCHESTRATOR && cfg.maxWorkers > 0) {
+        const spent = capped.has(event.sessionID)
+          ? cfg.maxWorkers
+          : await workerCount(event.sessionID)
+        if (spent >= cfg.maxWorkers && event.tools?.subagent) {
+          capped.add(event.sessionID)
+          delete event.tools.subagent
+          log(`took subagent from ${event.agent} in ${event.sessionID}: worker budget spent (${spent}/${cfg.maxWorkers})`)
+        }
+      }
+
+      // Tell the main session how to use the fleet, when the user asked for
+      // it: hand the job to the orchestrator, relay its report, nothing else.
+      //
+      // Only the user's own session gets this. The flag is set from a user
+      // prompt in a session with no parent, so the fleet's workers and the
+      // subagents the main session spawned are not told to delegate.
+      if (fleetAsked.has(event.sessionID)) {
+        event.system.push({ type: "text", text: DELEGATE_TEXT })
+        log(`told ${event.agent} in ${event.sessionID} to delegate to the orchestrator`)
+      }
     })
 
     await ctx.session.hook("experimental.idle", async (event) => {
       try {
-        if (sessionAgent.get(event.sessionID) !== "orchestrator") return
+        if (sessionAgent.get(event.sessionID) !== ORCHESTRATOR) return
         const background = event.background || []
         await log(`orchestrator idle, background=${JSON.stringify(background).slice(0, 400)}`)
         if (background.length === 0) return
