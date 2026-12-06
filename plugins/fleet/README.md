@@ -11,6 +11,18 @@ main session (primary)
     └── reviewer  x N   parallel, read-only
 ```
 
+## Where things live
+
+| What you want to know | Where it is |
+|---|---|
+| How a request becomes a fleet job | `index.js` — the `prompt` hook, which matches the word "fleet" |
+| What the main session is told to do | `index.js` — `DELEGATE_TEXT` |
+| What each role is told to do | `index.js` — the three system prompts |
+| Which tools and permissions each agent gets | `config/permission-matrix.json`; enforced in `index.js` |
+| What each setting in `fleet.json` means | `config/fleet.example.json` — every key has a `$`-prefixed comment |
+| Which agent names the plugin takes over | `index.js` — `ctx.agent.transform` |
+| What an install changes, and when to stop and ask | `skills/fleet-install/SKILL.md` |
+
 ## Requirements
 
 | Needed | Check |
@@ -54,7 +66,7 @@ What it installs:
 | `~/.config/opencode/fleet.json` | sizing, models, timeouts |
 
 It also backs up your global config. It does not edit it: the permission
-matrix merge, the rules added to `build` and `subagent_depth` are decisions,
+matrix merge, the global deny rules and `subagent_depth` are decisions,
 so [`skills/fleet-install/SKILL.md`](skills/fleet-install/SKILL.md) makes them
 with you. It refuses to run on OpenCode older than 2.4.4.
 
@@ -155,11 +167,12 @@ then `~/.config/opencode/`. The project file wins.
   "maxBuilders": 4,
   "maxReviewers": 4,
   "maxConcurrency": 4,
+  "maxWorkers": 48,
   "reviewRounds": 1,
   "waitTimeoutSeconds": 900,
-  "orchestrator": { "model": "", "steps": 40 },
-  "builder": { "model": "", "steps": 40 },
-  "reviewer": { "model": "", "steps": 25 }
+  "orchestrator": { "model": "", "steps": 120 },
+  "builder": { "model": "", "steps": 100 },
+  "reviewer": { "model": "", "steps": 40 }
 }
 ```
 
@@ -172,7 +185,7 @@ running on. That is the default and it needs no configuration.
 Pin one per role to override that:
 
 ```jsonc
-"orchestrator": { "model": "provider/model", "steps": 40 }
+"orchestrator": { "model": "provider/model", "steps": 120 }
 ```
 
 The string is `provider/model` or `provider/model#variant`. It is converted
@@ -236,21 +249,24 @@ optional** — it is what keeps a builder inside its brief.
 
 | Agent | Gets | Does not get |
 |---|---|---|
-| `orchestrator` | `subagent` on `builder` and `reviewer` only | `shell`, `edit` (except `.fleet/`), `execute`, `question`, MCP tools |
-| `builder` | `edit`; keeps the machine's global `shell` | `subagent`, `execute`, `question`, MCP tools |
-| `reviewer` | nothing but reads | `edit`, `shell`, `subagent`, `execute`, `question`, MCP tools |
-| `build` | everything it had before | `subagent` on `builder` and `reviewer` |
+| `orchestrator` | `subagent` on `builder` and `reviewer` only; `fleet_run` and `fleet_wait` | `shell`, `edit` (except `.fleet/`), `execute`, `question`, automations, MCP tools |
+| `builder` | `edit`; keeps the machine's global `shell` | `subagent`, `execute`, `question`, automations, MCP tools |
+| `reviewer` | nothing but reads | `edit`, `shell`, `subagent`, `execute`, `question`, automations, MCP tools |
+| everyone else | everything they had before | `fleet_run`, `fleet_wait`, `subagent` on `builder` and `reviewer` |
 
 **Why each rule is there:**
 
+- **`fleet_run` and `fleet_wait` denied globally, allowed for the
+  orchestrator.** These are the plugin's own tools, and they are the
+  orchestrator's alone.
 - **`subagent` on `*`, then allowed on `builder` and `reviewer`** (orchestrator).
   The orchestrator dispatches exactly the two kinds of worker it needs and
   nothing else — it cannot spawn a `build` or an arbitrary subagent.
-- **`subagent` denied on `builder` and `reviewer`** (build). This is the one
-  rule that touches an agent the user already had. Without it the main
-  session could dispatch workers directly, skip the orchestrator's contract
+- **`subagent` denied on `builder` and `reviewer`** (global). Without it the
+  main session could dispatch workers directly, skip the orchestrator's contract
   and briefs, see raw worker output, and start doing the orchestrator's job.
-  The main session can still spawn the orchestrator.
+  The main session can still spawn the orchestrator. This used to be a rule on
+  `build` alone, which left every other agent able to reach the workers.
 - **`execute`** is denied everywhere. In Code Mode the model hallucinated
   `text(...)` instead of `return` in two independent sessions, and it wasted
   several steps rediscovering the `search()` tool.
@@ -264,6 +280,10 @@ optional** — it is what keeps a builder inside its brief.
 - **`question`** is denied everywhere. A worker that stops to ask the human
   stalls the fleet, and the human is talking to the main session, not to a
   worker.
+- **The automation tools are denied to all three fleet roles.** An automation
+  whose action is a code action is a shell command that runs later, outside
+  the turn that created it, so it is a way around the `shell` deny. The main
+  session keeps its automations.
 
 ### MCP tools
 

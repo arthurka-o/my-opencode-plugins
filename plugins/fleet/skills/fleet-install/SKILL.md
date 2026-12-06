@@ -1,6 +1,6 @@
 ---
 name: Install the fleet plugin
-description: Load when installing the fleet OpenCode plugin, or when fleet's install.sh has just run and printed this path. Covers the permission matrix merge, the deny rules on the build agent, subagent_depth, MCP tool denies, and verifying the fleet's hooks fire.
+description: Load when installing the fleet OpenCode plugin, or when fleet's install.sh has just run and printed this path. Covers the permission matrix merge, the global deny rules, subagent_depth, MCP tool denies, and verifying the fleet's hooks fire.
 ---
 
 # Install the fleet plugin
@@ -11,7 +11,7 @@ It stopped before your OpenCode config on purpose. The rest is decisions.
 ## What is left
 
 - the permission matrix merged into the global config
-- two `subagent` deny rules appended to the `build` agent
+- `subagent` denied on `builder` and `reviewer`, globally
 - `experimental.subagent_depth = 2`
 - MCP tool denies for the fleet's workers
 - proof that the fleet's hooks actually fire
@@ -27,10 +27,12 @@ mode, model, steps and system prompt at runtime. If the user already has an
 agent under one of those names, stop and ask. Renaming means editing
 `config/permission-matrix.json` and `index.js` together.
 
-**The `build` deny rules.** These stop the main session dispatching workers
-directly, skipping the orchestrator's contract and briefs. It is the one rule
-that touches an agent the user already had — say so plainly, they may want the
-fleet without it.
+**The global deny rules.** `subagent` on `builder` and `reviewer`, plus the
+plugin's own `fleet_run` and `fleet_wait`, denied for every agent and allowed
+again for the orchestrator. This stops the main session dispatching workers
+directly, skipping the orchestrator's contract and briefs. It touches every
+agent the user has, and every agent they add later — say so plainly, they may
+want the fleet without it.
 
 **`subagent_depth = 2`.** Global. Only set it if it is absent or already `2`;
 anything else was deliberate.
@@ -50,8 +52,11 @@ reformats everything, and dies on a trailing comment like `"a": 1, // note`.
 
 - Show the user the exact diff first.
 - Insert with targeted edits that leave comments and formatting alone.
-- Keep the matrix's rules **after** any rules already on `build`; the last
-  matching rule wins, so order is what makes the deny stick.
+- The matrix has three keys: `experimental`, `permissions` and `agents`. The
+  global `permissions` array is **appended to**, not replaced — the machine's
+  own rules stay where they are.
+- Keep the matrix's rules **after** the rules already there; the last matching
+  rule wins, so order is what makes the deny stick.
 - Touch nothing else — no other agent, permission, provider or MCP server.
 
 ## Verify
