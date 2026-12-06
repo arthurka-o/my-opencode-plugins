@@ -46,9 +46,14 @@ const DEFAULTS = {
   maxConcurrency: 4,
   reviewRounds: 1,
   waitTimeoutSeconds: 900,
-  orchestrator: { model: "", steps: 40 },
-  builder: { model: "", steps: 40 },
-  reviewer: { model: "", steps: 25 },
+  // Step budgets, per role. A role that runs out of steps is cut off
+  // mid-work with its tools disabled: it cannot commit, cannot run its last
+  // check, cannot tidy up, and its report is cut off with it. These were
+  // 40/40/25, and in a real job every builder hit the ceiling and the
+  // orchestrator was one step from hitting it too.
+  orchestrator: { model: "", steps: 120 },
+  builder: { model: "", steps: 100 },
+  reviewer: { model: "", steps: 40 },
 }
 
 async function log(line) {
