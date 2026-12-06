@@ -28,6 +28,23 @@ import path from "node:path"
 const CONFIG_NAME = "fleet.json"
 const diag = { raw: 0 }
 
+// The agent that owns the fleet. The plugin owns this name, together with
+// "builder" and "reviewer"; the install skill asks before it takes one over.
+const ORCHESTRATOR = "orchestrator"
+
+// The two tools this plugin registers.
+//
+// They belong to the orchestrator and to nobody else: it creates the scratch
+// directory and it waits for the workers. Every other agent is cut off from
+// them, because the main session will otherwise reach for fleet_wait as a
+// generic "wait for my subagents" tool and take the orchestrator's job —
+// which is exactly what it did, once, with four explore workers.
+const FLEET_TOOLS = ["fleet_run", "fleet_wait"]
+
+// The three agents the fleet owns. A session running one of them is inside
+// the fleet, so it is not the main session and must not be told to delegate.
+const FLEET_AGENTS = new Set([ORCHESTRATOR, "builder", "reviewer"])
+
 // Logs go under the XDG state dir by default so the plugin works on any
 // machine and any user. Override with FLEET_LOG_DIR.
 const STATE_DIR =
@@ -148,6 +165,18 @@ function merged(raw) {
   }
   return cfg
 }
+
+// What the main session is told, in a session where the user asked for the
+// fleet.
+//
+// The main session has one job: hand the request to the orchestrator and relay
+// the orchestrator's report. The contract, the briefs, the workers and the
+// reviews all happen inside the orchestrator's session, and the user never sees
+// them. This text is injected only into sessions where the user asked for the
+// fleet, so it does not ride along with every unrelated request.
+const DELEGATE_TEXT = `Fleet: the user asked for the fleet. Hand the whole job to the \`orchestrator\` agent with the \`subagent\` tool — one call, with a short description and the request as it stands. The orchestrator writes the contract and the briefs, dispatches the builders and reviewers, and comes back with one final report. Do not write a contract or briefs yourself, do not dispatch \`builder\` or \`reviewer\` yourself, and do not look for the fleet tools: they belong to the orchestrator and they are not in your tool list.
+
+Your turn ends when the dispatch returns. The orchestrator's report arrives later, on its own — do not poll for it, do not wait for it, and do not check on it. When the report arrives, relay it as it stands: it says what changed, what the reviewers said, and what was not verified. The report is the account of what happened, not a claim you need to check: if it says something was not verified, that sentence is part of the report, so pass it on instead of going to verify it yourself. Do not repeat the workers' output. The report is the one message that matters.`
 
 function orchestratorPrompt(cfg) {
   return `You are the fleet orchestrator. You hold one job: turn a request from
@@ -570,8 +599,36 @@ export default {
     // context hook, which fires on every model request and does carry it.
     const sessionAgent = new Map()
     const nudges = new Map()
+    // Sessions where the user asked for the fleet. The main session is told
+    // how to delegate only in those, so the instruction does not ride along
+    // with every unrelated request.
+    const fleetAsked = new Set()
+    // Tool names seen per session, logged once, to show what the fleet hid.
+    const loggedTools = new Set()
 
-    await ctx.session.hook("context", (event) => {
+    // A user prompt is the only place where "use the fleet" shows up in
+    // words. The flag it sets decides whether the main session gets the
+    // delegation instruction below.
+    //
+    // The prompt has to come from the user, not from a dispatch: the
+    // orchestrator's briefs quote the contract and the scratch path, so the
+    // word "fleet" is in those too. A session with a parent is a subagent's
+    // session, and a subagent is not the main session.
+    await ctx.session.hook("prompt", async (event) => {
+      const text = event.prompt?.text ?? ""
+      if (!/\bfleet\b/i.test(text)) return
+      try {
+        const s = await ctx.session.get({ sessionID: event.sessionID })
+        if (s.parentID) return
+        if (s.agent && FLEET_AGENTS.has(s.agent)) return
+        fleetAsked.add(event.sessionID)
+        log(`fleet asked for in ${event.sessionID} (agent ${s.agent ?? "?"})`)
+      } catch (e) {
+        await log(`prompt hook: ${e.message}`)
+      }
+    })
+
+    await ctx.session.hook("context", async (event) => {
       if (event.sessionID && event.agent) sessionAgent.set(event.sessionID, event.agent)
     })
 
