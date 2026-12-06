@@ -64,7 +64,7 @@ const DEFAULTS = {
   // Total worker sessions for one job: builders and reviewers together,
   // continuations included. The orchestrator loses the subagent tool when
   // the budget is gone, so a job cannot spiral into an endless fleet.
-  maxWorkers: 48,
+  maxWorkers: 30,
   reviewRounds: 1,
   waitTimeoutSeconds: 900,
   // Step budgets, per role. A role that runs out of steps is cut off

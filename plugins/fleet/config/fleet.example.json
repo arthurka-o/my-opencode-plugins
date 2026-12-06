@@ -4,8 +4,8 @@
   "maxBuilders": 4,
   "maxReviewers": 4,
   "maxConcurrency": 4,
-  "$maxWorkers": "Total worker sessions for one job, builders and reviewers together, continuations included. The orchestrator loses the subagent tool when the budget is spent, so a job cannot spiral into an endless fleet. Counted when a wave comes back, so a job can overshoot by at most one wave.",
-  "maxWorkers": 48,
+  "$maxWorkers": "Total worker sessions for one job, builders and reviewers together, continuations included. The orchestrator loses the subagent tool when the budget is spent, so a job cannot spiral into an endless fleet. Counted when a wave comes back, so a job can overshoot by at most one wave. Size it against what one job costs on your provider's plan: a worker is tens of model calls, and a subscription plan's window is shared with everything else you run.",
+  "maxWorkers": 30,
   "reviewRounds": 1,
   "waitTimeoutSeconds": 900,
 

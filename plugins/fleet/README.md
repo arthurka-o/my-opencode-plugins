@@ -167,7 +167,7 @@ then `~/.config/opencode/`. The project file wins.
   "maxBuilders": 4,
   "maxReviewers": 4,
   "maxConcurrency": 4,
-  "maxWorkers": 48,
+  "maxWorkers": 30,
   "reviewRounds": 1,
   "waitTimeoutSeconds": 900,
   "orchestrator": { "model": "", "steps": 120 },
