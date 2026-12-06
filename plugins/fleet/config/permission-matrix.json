@@ -35,7 +35,12 @@
         { "action": "edit", "resource": ".fleet/**", "effect": "allow" },
         { "action": "edit", "resource": "**/.fleet/**", "effect": "allow" },
         { "action": "shell", "resource": "*", "effect": "deny" },
-        { "action": "question", "resource": "*", "effect": "deny" }
+        { "action": "question", "resource": "*", "effect": "deny" },
+        { "action": "automation_create", "resource": "*", "effect": "deny" },
+        { "action": "automation_delete", "resource": "*", "effect": "deny" },
+        { "action": "automation_pause", "resource": "*", "effect": "deny" },
+        { "action": "automation_resume", "resource": "*", "effect": "deny" },
+        { "action": "automation_list", "resource": "*", "effect": "deny" }
       ]
     },
     "builder": {
@@ -43,7 +48,12 @@
         { "action": "subagent", "resource": "*", "effect": "deny" },
         { "action": "execute", "resource": "*", "effect": "deny" },
         { "action": "question", "resource": "*", "effect": "deny" },
-        { "action": "edit", "resource": "*", "effect": "allow" }
+        { "action": "edit", "resource": "*", "effect": "allow" },
+        { "action": "automation_create", "resource": "*", "effect": "deny" },
+        { "action": "automation_delete", "resource": "*", "effect": "deny" },
+        { "action": "automation_pause", "resource": "*", "effect": "deny" },
+        { "action": "automation_resume", "resource": "*", "effect": "deny" },
+        { "action": "automation_list", "resource": "*", "effect": "deny" }
       ]
     },
     "reviewer": {
@@ -52,7 +62,12 @@
         { "action": "execute", "resource": "*", "effect": "deny" },
         { "action": "question", "resource": "*", "effect": "deny" },
         { "action": "edit", "resource": "*", "effect": "deny" },
-        { "action": "shell", "resource": "*", "effect": "deny" }
+        { "action": "shell", "resource": "*", "effect": "deny" },
+        { "action": "automation_create", "resource": "*", "effect": "deny" },
+        { "action": "automation_delete", "resource": "*", "effect": "deny" },
+        { "action": "automation_pause", "resource": "*", "effect": "deny" },
+        { "action": "automation_resume", "resource": "*", "effect": "deny" },
+        { "action": "automation_list", "resource": "*", "effect": "deny" }
       ]
     }
   }
