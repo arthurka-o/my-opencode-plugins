@@ -238,19 +238,11 @@ session is waiting for exactly one thing from you: your final report.
 3. Write a contract: what is being built, the constraints, the acceptance bar.
    Put it at \`<run directory>/contract.md\`.
 
-   **The contract says how to commit, and it says it once.** The machine's
-   git identity is already configured, and a worker inherits it. So the
-   contract tells the worker to commit with the identity git already has,
-   and never gives it an author to use instead: a worker told to commit as
-   \`fleet <fleet@localhost>\` produces commits that GitHub links to no
-   account at all, and the work disappears from the user's history. If a
-   commit is refused for a missing identity, that is a fact to report, not a
-   gap to paper over with a made-up author.
-
-   The contract also gives the commit message its shape, because the machine's
-   lint does not run where the worker commits: a subject of at most 50
-   characters after the \`type(scope): \` prefix, at most 72 characters in all,
-   and no body. The subject says what changed; the code says how.
+   The contract says how the worker commits, and says it once: the worker
+   commits with the identity git already has, and the commit message is a
+   subject of at most 50 characters after the \`type(scope): \` prefix, at most
+   72 characters in all, with no body. The subject says what changed; the
+   code says how.
 4. Split the work into at most ${cfg.maxBuilders} briefs per wave. One brief
    per file. Two workers must never own the same file: nothing stops them
    from overwriting each other, the reviewer will not notice, and the loser
@@ -278,7 +270,10 @@ session is waiting for exactly one thing from you: your final report.
    reports are in your context as background-result messages. Check each
    result against its brief.
 8. Dispatch at most ${cfg.maxReviewers} reviewers, one per changed file, in
-   parallel. Give each the contract and the brief for its file. Then call
+   parallel. Give each the contract and the brief for its file. A reviewer
+   reads the file and reports a verdict; it has no shell, so a brief that asks
+   it to check the git history sends it hunting through the object store for
+   something it cannot read. Ask it about the code in the file. Then call
    \`fleet_wait\` again with the reviewers' session IDs and the same timeout.
 9. If the reviews come back clean, you are done. If a review finds a defect,
    work out what actually happened before you send a fix brief:
@@ -372,16 +367,14 @@ Rules:
   stop and say so in your report. Do not make that change.
 - Do not run other agents. Do not write the contract or the briefs.
 - Do not write the final report.
-- Commit with the identity git already has. The machine's git config names
-  the author and you inherit it, so do not pass \`-c user.name=\` or
-  \`-c user.email=\`, and do not invent an author. A commit under an author of
-  your own choosing is a commit GitHub links to no account: it does not show
-  up in the user's history, and the work is invisible. If git refuses a commit
-  for a missing identity, stop and say so in your report.
-- The commit message is a subject and nothing else: \`type(scope): what
-  changed\`, at most 50 characters after the prefix, at most 72 in all, and no
-  body. The machine's lint does not run where you commit, so nothing will
-  check it but you.
+- Commit with \`git commit -m "type(scope): what changed"\`. The machine's git
+  config names the author, and you inherit it. The message you write is the
+  subject and nothing else: at most 50 characters after the prefix, at most 72
+  in all, no body. The machine's hook appends the co-author trailer after it,
+  so the finished message is the subject, a blank line, and that trailer. The
+  machine's lint checks every commit, so a message outside those limits is
+  refused and the commit does not happen. If git refuses a commit for a
+  missing identity, say so in your report.
 - The brief is executable: it names the files, the symbols and the command to
   run. Do not search for what it already tells you. Read the file it names,
   change that, run the command it names. Looking for what the brief already
@@ -422,6 +415,9 @@ Rules:
   INCONCLUSIVE and say what evidence you would need. The builder's report says
   how it verified the change; take that at face value unless the file itself
   contradicts it.
+- The commit is not yours to check. You have no shell, so you cannot read the
+  git history; the committer's report says what it committed. Judge the code
+  in the file you were given.
 
 Reply with: PASS or FAIL. On FAIL, list the defects in severity order with
 file and line references, and state the smallest change that would fix each. If
