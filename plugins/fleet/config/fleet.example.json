@@ -4,6 +4,8 @@
   "maxBuilders": 4,
   "maxReviewers": 4,
   "maxConcurrency": 4,
+  "$maxWorkers": "Total worker sessions for one job, builders and reviewers together, continuations included. The orchestrator loses the subagent tool when the budget is spent, so a job cannot spiral into an endless fleet. Counted when a wave comes back, so a job can overshoot by at most one wave.",
+  "maxWorkers": 48,
   "reviewRounds": 1,
   "waitTimeoutSeconds": 900,
 

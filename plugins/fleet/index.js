@@ -44,6 +44,10 @@ const DEFAULTS = {
   maxBuilders: 4,
   maxReviewers: 4,
   maxConcurrency: 4,
+  // Total worker sessions for one job: builders and reviewers together,
+  // continuations included. The orchestrator loses the subagent tool when
+  // the budget is gone, so a job cannot spiral into an endless fleet.
+  maxWorkers: 48,
   reviewRounds: 1,
   waitTimeoutSeconds: 900,
   // Step budgets, per role. A role that runs out of steps is cut off
@@ -293,6 +297,50 @@ export default {
     // would replay stale values.
     let cfg = merged({})
 
+    // The server counts steps: session.step.started fires once per model
+    // turn, with the session and the agent that took it. That is how the
+    // plugin knows a worker was cut off at its step limit, because nothing
+    // else reports it: a cut-off worker still ends "succeeded", it just ends
+    // half-done with its tools disabled.
+    //
+    // The count starts when this plugin instance does, so a worker that was
+    // already running when the plugin reloaded is undercounted. The plugin
+    // reloads when fleet.json changes, and the agents change with it, so
+    // that is rare. The count is a hint, not a verdict: the orchestrator is
+    // told to check the file either way.
+    const stepCounts = new Map()
+    const stepAgents = new Map()
+
+    // Workers dispatched per job, and the orchestrators whose budget is
+    // spent.
+    //
+    // The orchestrator dispatches in waves, and a wave can come back with
+    // every worker in it cut off. Each cut-off worker invites a
+    // replacement, and a replacement that starts from scratch rediscovers
+    // everything the first one found, so the fleet grows a wave at a time.
+    // The budget is the backstop: when it is spent, the orchestrator loses
+    // the subagent tool and has to write the report with what it has.
+    const jobWorkers = new Map()
+    const capped = new Set()
+
+    // How many workers a job has spent.
+    //
+    // Counted from the session tree, because a worker *is* a child session
+    // of the orchestrator's session, and the tree is the truth that survives
+    // the plugin reloading. A tally kept in memory does not: the plugin is
+    // set up again whenever fleet.json changes, and the job's count would
+    // start again from zero.
+    const workerCount = async (sessionID) => {
+      try {
+        const list = await ctx.session.list()
+        const all = Array.isArray(list) ? list : list?.data ?? list?.sessions ?? []
+        return all.filter((s) => s?.parentID === sessionID).length
+      } catch (e) {
+        await log(`worker count failed: ${e.message}`)
+        return jobWorkers.get(sessionID)?.size ?? 0
+      }
+    }
+
     await ctx.agent.transform((editor) => {
       editor.update("orchestrator", (agent) => {
         agent.description =
@@ -392,11 +440,26 @@ export default {
           additionalProperties: false,
         },
         options: { codemode: false },
-        execute: async (input) => {
+        execute: async (input, context) => {
+          // Same guard as fleet_run: only the orchestrator may wait on workers.
+          await ctx.permission.assert({
+            sessionID: context.sessionID,
+            agent: context.agent,
+            source: { type: "tool", messageID: context.messageID, id: context.id },
+            action: "fleet_wait",
+            resources: ["*"],
+          })
+
           const ids = Array.isArray(input.sessionIDs) ? input.sessionIDs : []
           const limit = Number(input.timeoutSeconds) > 0 ? Number(input.timeoutSeconds) : 900
           const started = Date.now()
 
+          // The workers this job has spent. Counted here, because this is
+          // where the orchestrator hands over the session IDs of everything
+          // it dispatched, and the tree is what says how many there are.
+          const workers = jobWorkers.get(context.sessionID) ?? new Set()
+          for (const id of ids) workers.add(id)
+          jobWorkers.set(context.sessionID, workers)
           // ctx.session.wait blocks until a session goes idle. But a provider
           // can stall a worker outright: one has been observed emitting an
           // empty reasoning block and never finishing the stream, leaving the
@@ -432,19 +495,64 @@ export default {
             }
           }
 
+          // What happened to each worker.
+          //
+          // The worker that ran out of steps is the one that matters, and
+          // nothing else in the system reports it: its session ends
+          // "succeeded", its report reads like a normal report, and the
+          // only sign is that it used every step it had and its tools were
+          // switched off. The orchestrator cannot see that in the report
+          // without guessing, so the plugin counts the steps and says so
+          // here.
+          const outcomes = []
+          for (const sessionID of ids) {
+            const role = stepAgents.get(sessionID) ?? sessionAgent.get(sessionID) ?? "worker"
+            const used = stepCounts.get(sessionID) ?? 0
+            const cap = cfg[role]?.steps
+            if (still.includes(sessionID)) {
+              outcomes.push(`${sessionID} (${role}): still running`)
+            } else if (cap && used >= cap) {
+              outcomes.push(
+                `${sessionID} (${role}): used ${used} step(s) of its ${cap}-step budget — it ran out of budget on at least one turn, so it may have been cut off mid-work. Check the file to see what it actually finished.`,
+              )
+            } else {
+              outcomes.push(`${sessionID} (${role}): finished after ${used} step(s), within its ${cap}-step budget`)
+            }
+          }
+
           const secs = Math.round((Date.now() - started) / 1000)
+          // The tree is the truth, but the orchestrator's own children are
+          // counted there, so take the larger of the two: the tree includes
+          // workers that were dispatched but never handed to a wait.
+          const spent = Math.max(workers.size, await workerCount(context.sessionID))
+          const left = cfg.maxWorkers - spent
+          let budgetLine
+          if (left <= 0) {
+            capped.add(context.sessionID)
+            budgetLine =
+              `Worker budget spent: ${spent} of ${cfg.maxWorkers} workers used. The subagent tool has been taken away from you: dispatch no more workers. Finish the job and report what is unfinished.`
+            await log(`worker budget spent for ${context.sessionID} (${spent}/${cfg.maxWorkers}), subagent removed`)
+          } else {
+            budgetLine = `Worker budget: ${spent} of ${cfg.maxWorkers} used, ${left} left.`
+          }
+
           await log(
-            `fleet_wait ${timedOut ? "TIMED OUT" : "returned"} after ${secs}s for ${ids.length} session(s), ${still.length} still busy`,
+            `fleet_wait ${timedOut ? "TIMED OUT" : "returned"} after ${secs}s for ${ids.length} session(s), ${still.length} still busy (caller ${context.sessionID})`,
           )
+          for (const line of outcomes) await log(`fleet_wait outcome: ${line}`)
+
           if (still.length) {
             return {
               content:
                 `Timed out after ${secs}s. ${ids.length - still.length} worker(s) finished, but these are still running and may be stalled: ${still.join(", ")}. ` +
-                `Their reports may still arrive later. Report what you have and say which worker did not finish. Do not wait again on the same worker.`,
+                `Their reports may still arrive later. Report what you have and say which worker did not finish. Do not wait again on the same worker.\n\n` +
+                `${outcomes.join("\n")}\n\n${budgetLine}`,
             }
           }
           return {
-            content: `${ids.length} worker session(s) idle after ${secs}s. Their reports are in your inbox as background-result messages.`,
+            content:
+              `${ids.length} worker session(s) idle after ${secs}s. Their reports are in your inbox as background-result messages.\n\n` +
+              `${outcomes.join("\n")}\n\n${budgetLine}`,
           }
         },
       })
@@ -495,31 +603,37 @@ export default {
     // fleet ones tell you whether a step finished or the session stalled
     // mid-request. Every session on the machine shows up here, so this is a
     // separate log from the fleet's own.
+    //
+    // The subscription is not conditional on the log: it is also where the
+    // step counts come from.
     const controller = new AbortController()
-    if (cfg.logEvents !== false) {
-      void (async () => {
-        try {
-          for await (const event of ctx.event.subscribe({
-            types: [
-              "session.execution.started",
-              "session.execution.succeeded",
-              "session.execution.failed",
-              "session.execution.interrupted",
-              "session.step.started",
-              "session.step.ended",
-              "session.step.failed",
-              "session.inbox.delivered",
-              "session.inbox.enqueued",
-            ],
-            signal: controller.signal,
-          })) {
-            await eventLog(event.type)
+    void (async () => {
+      try {
+        for await (const event of ctx.event.subscribe({
+          types: [
+            "session.execution.started",
+            "session.execution.succeeded",
+            "session.execution.failed",
+            "session.execution.interrupted",
+            "session.step.started",
+            "session.step.ended",
+            "session.step.failed",
+            "session.inbox.delivered",
+            "session.inbox.enqueued",
+          ],
+          signal: controller.signal,
+        })) {
+          if (event.type === "session.step.started" && event.data?.sessionID) {
+            const id = event.data.sessionID
+            stepCounts.set(id, (stepCounts.get(id) ?? 0) + 1)
+            if (event.data.agent) stepAgents.set(id, event.data.agent)
           }
-        } catch (e) {
-          await log(`event stream ended: ${e.message}`)
+          if (cfg.logEvents !== false) await eventLog(event.type)
         }
-      })()
-    }
+      } catch (e) {
+        await log(`event stream ended: ${e.message}`)
+      }
+    })()
 
     // Watch the config file so edits take effect without a restart.
     if (configFile) {
