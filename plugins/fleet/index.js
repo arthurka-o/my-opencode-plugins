@@ -67,6 +67,11 @@ const DEFAULTS = {
   maxWorkers: 30,
   reviewRounds: 1,
   waitTimeoutSeconds: 900,
+  // Where workers install tooling and stage build artifacts. It is on disk and
+  // bind-mounted read-write at the same absolute path inside every sandbox, so
+  // a path a brief quotes resolves in a worker's shell. /tmp is a fresh private
+  // tmpfs per shell call, so an install there is gone by the next call.
+  sharedDir: "/home/arthur/agents/shared",
   // Step budgets, per role. A role that runs out of steps is cut off
   // mid-work with its tools disabled: it cannot commit, cannot run its last
   // check, cannot tidy up, and its report is cut off with it. These were
@@ -163,6 +168,12 @@ function merged(raw) {
   for (const role of ["orchestrator", "builder", "reviewer"]) {
     cfg[role] = { ...DEFAULTS[role], ...(raw[role] || {}) }
   }
+  // The prompts quote this path verbatim, so a value that is not an absolute
+  // path would put a path in a brief that no worker's shell can resolve.
+  if (typeof cfg.sharedDir !== "string" || !path.isAbsolute(cfg.sharedDir)) {
+    log(`sharedDir ${JSON.stringify(cfg.sharedDir)} is not an absolute path; using ${DEFAULTS.sharedDir}`)
+    cfg.sharedDir = DEFAULTS.sharedDir
+  }
   return cfg
 }
 
@@ -226,6 +237,23 @@ main session cannot create a contract, dispatch a worker or wait on one, so
 there is no part of this job you can hand back to it. If you need something
 from the main session, do not ask for it — you have no way to ask, and the main
 session is waiting for exactly one thing from you: your final report.
+
+## Where workers work
+
+Workers run in a sandbox. Their shell sees this session's working directory
+read-write, and **${cfg.sharedDir}** read-write at the same absolute path;
+\`/tmp\` is a fresh private tmpfs per shell call, so anything installed there
+is gone by the next call. So every brief that needs tooling or build output
+names ${cfg.sharedDir}:
+
+- install in the same command that uses it:
+  \`npm i --prefix ${cfg.sharedDir} <pkg> && export PATH="${cfg.sharedDir}/node_modules/.bin:$PATH"\`
+- stage a copy of anything the worker's shell cannot reach, and run the check
+  on the copy
+
+Write the install and the command that needs it as one shell call: an \`export\`
+dies with the call that made it. A brief that names a path outside those two
+directories asks a worker to do something it cannot do.
 
 ## Method
 
@@ -379,6 +407,13 @@ Rules:
   run. Do not search for what it already tells you. Read the file it names,
   change that, run the command it names. Looking for what the brief already
   says is the most common way to run out of budget.
+- Your shell runs in a sandbox: this session's working directory and
+  ${cfg.sharedDir} are read-write, and \`/tmp\` is a fresh private tmpfs per
+  call, so an install there is gone by the next call. Install tooling and stage
+  build output under ${cfg.sharedDir}, in the same command that uses it.
+  \`read\`, \`edit\`, \`write\`, \`glob\` and \`grep\` are not sandboxed: they reach
+  paths your shell cannot see. If your brief quotes a path your shell cannot
+  reach, say so in your report instead of working around it.
 
 ## Your budget
 
