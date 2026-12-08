@@ -4,21 +4,24 @@
   "maxBuilders": 4,
   "maxReviewers": 4,
   "maxConcurrency": 4,
+  "$maxWorkers": "Total worker sessions for one job, builders and reviewers together, continuations included. The orchestrator loses the subagent tool when the budget is spent, so a job cannot spiral into an endless fleet. Counted when a wave comes back, so a job can overshoot by at most one wave. Size it against what one job costs on your provider's plan: a worker is tens of model calls, and a subscription plan's window is shared with everything else you run.",
+  "maxWorkers": 30,
   "reviewRounds": 1,
   "waitTimeoutSeconds": 900,
 
   "$model": "Leave a model empty and the role inherits the model of the session that spawned it. Set one to pin it: \"provider/model\" or \"provider/model#variant\". Ask the machine's owner which models to use before changing anything here.",
 
+  "$steps": "Step budget per role. A role that runs out of steps is cut off mid-work with its tools disabled: it cannot commit, cannot run its last check, and its report is cut off with it. Size a brief so one builder can finish inside its budget.",
   "orchestrator": {
     "model": "",
-    "steps": 40
+    "steps": 120
   },
   "builder": {
     "model": "",
-    "steps": 40
+    "steps": 100
   },
   "reviewer": {
     "model": "",
-    "steps": 25
+    "steps": 40
   }
 }

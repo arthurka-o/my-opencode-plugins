@@ -7,6 +7,15 @@
 
   "$comment": "A fragment of the global OpenCode config, not a config of its own. The installer merges these two keys into every global config file. MCP tool denies are not listed here: they depend on which MCP servers the machine has, so the installer generates them at install time.",
 
+  "$comment_permissions": "The fleet's own actions are denied globally and allowed again for the orchestrator, whose agent rules are appended after the global ones, and the last matching rule wins. That makes the orchestrator the only agent that can create a scratch directory, wait on workers, or dispatch a builder or a reviewer.",
+
+  "permissions": [
+    { "action": "fleet_run", "resource": "*", "effect": "deny" },
+    { "action": "fleet_wait", "resource": "*", "effect": "deny" },
+    { "action": "subagent", "resource": "builder", "effect": "deny" },
+    { "action": "subagent", "resource": "reviewer", "effect": "deny" }
+  ],
+
   "agents": {
     "build": {
       "permissions": [
@@ -16,6 +25,8 @@
     },
     "orchestrator": {
       "permissions": [
+        { "action": "fleet_run", "resource": "*", "effect": "allow" },
+        { "action": "fleet_wait", "resource": "*", "effect": "allow" },
         { "action": "subagent", "resource": "*", "effect": "deny" },
         { "action": "subagent", "resource": "builder", "effect": "allow" },
         { "action": "subagent", "resource": "reviewer", "effect": "allow" },
@@ -24,7 +35,12 @@
         { "action": "edit", "resource": ".fleet/**", "effect": "allow" },
         { "action": "edit", "resource": "**/.fleet/**", "effect": "allow" },
         { "action": "shell", "resource": "*", "effect": "deny" },
-        { "action": "question", "resource": "*", "effect": "deny" }
+        { "action": "question", "resource": "*", "effect": "deny" },
+        { "action": "automation_create", "resource": "*", "effect": "deny" },
+        { "action": "automation_delete", "resource": "*", "effect": "deny" },
+        { "action": "automation_pause", "resource": "*", "effect": "deny" },
+        { "action": "automation_resume", "resource": "*", "effect": "deny" },
+        { "action": "automation_list", "resource": "*", "effect": "deny" }
       ]
     },
     "builder": {
@@ -32,7 +48,12 @@
         { "action": "subagent", "resource": "*", "effect": "deny" },
         { "action": "execute", "resource": "*", "effect": "deny" },
         { "action": "question", "resource": "*", "effect": "deny" },
-        { "action": "edit", "resource": "*", "effect": "allow" }
+        { "action": "edit", "resource": "*", "effect": "allow" },
+        { "action": "automation_create", "resource": "*", "effect": "deny" },
+        { "action": "automation_delete", "resource": "*", "effect": "deny" },
+        { "action": "automation_pause", "resource": "*", "effect": "deny" },
+        { "action": "automation_resume", "resource": "*", "effect": "deny" },
+        { "action": "automation_list", "resource": "*", "effect": "deny" }
       ]
     },
     "reviewer": {
@@ -41,7 +62,12 @@
         { "action": "execute", "resource": "*", "effect": "deny" },
         { "action": "question", "resource": "*", "effect": "deny" },
         { "action": "edit", "resource": "*", "effect": "deny" },
-        { "action": "shell", "resource": "*", "effect": "deny" }
+        { "action": "shell", "resource": "*", "effect": "deny" },
+        { "action": "automation_create", "resource": "*", "effect": "deny" },
+        { "action": "automation_delete", "resource": "*", "effect": "deny" },
+        { "action": "automation_pause", "resource": "*", "effect": "deny" },
+        { "action": "automation_resume", "resource": "*", "effect": "deny" },
+        { "action": "automation_list", "resource": "*", "effect": "deny" }
       ]
     }
   }
