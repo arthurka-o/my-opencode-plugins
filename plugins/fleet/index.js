@@ -67,11 +67,12 @@ const DEFAULTS = {
   maxWorkers: 30,
   reviewRounds: 1,
   waitTimeoutSeconds: 900,
-  // Where workers install tooling and stage build artifacts. It is on disk and
-  // bind-mounted read-write at the same absolute path inside every sandbox, so
-  // a path a brief quotes resolves in a worker's shell. /tmp is a fresh private
-  // tmpfs per shell call, so an install there is gone by the next call.
-  sharedDir: "/home/arthur/agents/shared",
+  // Where workers install tooling and stage build artifacts. It is
+  // bind-mounted read-write at the same absolute path inside every sandbox,
+  // so a path a brief quotes resolves in a worker's shell. The sandbox's own
+  // /tmp is a fresh private tmpfs per shell call, so an install there is gone
+  // by the next call.
+  sharedDir: "/tmp/agents_shared",
   // Step budgets, per role. A role that runs out of steps is cut off
   // mid-work with its tools disabled: it cannot commit, cannot run its last
   // check, cannot tidy up, and its report is cut off with it. These were
@@ -241,10 +242,10 @@ session is waiting for exactly one thing from you: your final report.
 ## Where workers work
 
 Workers run in a sandbox. Their shell sees this session's working directory
-read-write, and **${cfg.sharedDir}** read-write at the same absolute path;
-\`/tmp\` is a fresh private tmpfs per shell call, so anything installed there
-is gone by the next call. So every brief that needs tooling or build output
-names ${cfg.sharedDir}:
+read-write, and **${cfg.sharedDir}** read-write at the same absolute path.
+The sandbox's own \`/tmp\` is a fresh private tmpfs per shell call, so
+anything installed there is gone by the next call. So every brief that needs
+tooling or build output names ${cfg.sharedDir}:
 
 - install in the same command that uses it:
   \`npm i --prefix ${cfg.sharedDir} <pkg> && export PATH="${cfg.sharedDir}/node_modules/.bin:$PATH"\`
@@ -408,9 +409,10 @@ Rules:
   change that, run the command it names. Looking for what the brief already
   says is the most common way to run out of budget.
 - Your shell runs in a sandbox: this session's working directory and
-  ${cfg.sharedDir} are read-write, and \`/tmp\` is a fresh private tmpfs per
-  call, so an install there is gone by the next call. Install tooling and stage
-  build output under ${cfg.sharedDir}, in the same command that uses it.
+  ${cfg.sharedDir} are read-write, and the sandbox's own \`/tmp\` is a fresh
+  private tmpfs per call, so an install there is gone by the next call.
+  Install tooling and stage build output under ${cfg.sharedDir}, in the same
+  command that uses it.
   \`read\`, \`edit\`, \`write\`, \`glob\` and \`grep\` are not sandboxed: they reach
   paths your shell cannot see. If your brief quotes a path your shell cannot
   reach, say so in your report instead of working around it.
