@@ -6,8 +6,8 @@
 # does nothing but run them all. To install a single plugin, run that plugin's
 # installer directly:
 #
-#   cd plugins/fleet && ./install.sh
-#   cd plugins/fleet && ./install.sh --dry-run
+#   cd plugins/anonymous-search && ./install.sh
+#   cd plugins/anonymous-search && ./install.sh --dry-run
 #
 # Each installer does the deterministic part only and prints the path of the
 # skill that finishes the job.
